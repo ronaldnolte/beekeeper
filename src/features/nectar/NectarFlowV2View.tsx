@@ -184,6 +184,22 @@ export const NectarFlowV2View: React.FC = () => {
    * 2022 can be replayed. Each past season is a fresh satellite request.
    */
   const [reviewYear, setReviewYear] = useState<number | null>(null);
+
+  /**
+   * BASELINE LENGTH — how many prior years make up the "normal" line: 3 (the
+   * default, Ron 2026-12-20: five "starts to smooth out" real shifts) or 5 (the
+   * standard from 2026-09-20 until then), one tap apart. Done here in the app, on the same daily index
+   * values: the server always sends five prior years and 3 just averages the most
+   * recent three of them. The difference and season-to-date charts follow, since
+   * they read the same baseline. Remembered on this device.
+   */
+  const [baselineYears, setBaselineYears] = useState<3 | 5>(() => {
+    try { return localStorage.getItem('nectar_baseline_years') === '5' ? 5 : 3; } catch { return 3; }
+  });
+  const chooseBaselineYears = (n: 3 | 5) => {
+    setBaselineYears(n);
+    try { localStorage.setItem('nectar_baseline_years', String(n)); } catch { /* ignore */ }
+  };
   const reviewYears = (() => {
     const thisYear = new Date().getFullYear();
     const out: number[] = [];
@@ -514,7 +530,8 @@ export const NectarFlowV2View: React.FC = () => {
   ).sort() as number[];
 
   const currentYear = years[years.length - 1] || new Date().getFullYear();
-  const historicalYears = years.filter(y => y < currentYear);
+  // The prior years the baseline averages: the most recent 3 or 5 (see baselineYears).
+  const historicalYears = years.filter(y => y < currentYear).slice(-baselineYears);
   const baseYear = years[0] || currentYear - 1;
   const baseYearLabel = historicalYears.length > 1
     ? `${historicalYears[0]}-${historicalYears[historicalYears.length - 1]} Avg`
@@ -531,7 +548,7 @@ export const NectarFlowV2View: React.FC = () => {
 
   (data.full_history || []).forEach((h) => {
     const year = parseInt(h.date.split('-')[0], 10);
-    if (year < currentYear) {
+    if (historicalYears.includes(year)) {
       const dayIdx = getDayOfYear(h.date);
       if (h.forage_index_smoothed !== null && !isNaN(h.forage_index_smoothed)) {
         historyBaseMap[dayIdx].sum += h.forage_index_smoothed;
@@ -860,7 +877,7 @@ export const NectarFlowV2View: React.FC = () => {
   };
 
   /**
-   * The difference chart: this year minus the five-year average, on a zero line.
+   * The difference chart: this year minus the baseline average (3 or 5 years), on a zero line.
    *
    * The main chart answers "how much forage is there". This one answers "is that
    * more or less than usual", which is the question a beekeeper is actually
@@ -1135,6 +1152,17 @@ export const NectarFlowV2View: React.FC = () => {
             {reviewYears.map((y) => (
               <option key={y} value={y}>{y} season</option>
             ))}
+          </select>
+
+          <select
+            value={baselineYears}
+            onChange={(e) => chooseBaselineYears(e.target.value === '5' ? 5 : 3)}
+            className="shrink-0 rounded-lg border-2 border-[var(--color-primary)] bg-[var(--color-primary-wash)] px-2 py-0.5 text-[11px] font-black text-[var(--color-primary-ink)] outline-none"
+            title="How many prior years make up the average"
+            aria-label="Average over"
+          >
+            <option value={3}>3-yr avg</option>
+            <option value={5}>5-yr avg</option>
           </select>
       </div>
 
