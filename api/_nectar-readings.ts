@@ -1,6 +1,7 @@
 // Saved nectar readings: keep the raw satellite + weather readings per apiary in
 // the nectar_readings table (supabase/migrations/0014) so a load only fetches the
-// last few weeks, instead of six years from scratch.
+// last few weeks, instead of six years from scratch. Past seasons get a row of
+// their own (0015), saved once and then used with no fetch at all.
 //
 // RAW READINGS, NOT INDEX NUMBERS. The formula is still tuned now and then; saved
 // index numbers would go stale with every tune. The formula re-runs on these in
@@ -21,6 +22,12 @@ import type { WeatherDay } from './_nectar-v2-engine.js';
  */
 export const REFETCH_OVERLAP_DAYS = 21;
 
+/**
+ * The `season` key of the current, rolling season's row (supabase/migrations/0015).
+ * A past season is saved under its own year instead.
+ */
+export const CURRENT_SEASON = 0;
+
 export interface SavedReadings {
   builtLat: number;
   builtLon: number;
@@ -40,7 +47,7 @@ export function roundCoord(v: number): number {
   return Math.round(v * 10_000) / 10_000;
 }
 
-function addDays(date: string, days: number): string {
+export function addDays(date: string, days: number): string {
   return new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10);
 }
 
@@ -64,6 +71,58 @@ export function planFetch(
   }
   const back = addDays(saved.fetchedThrough, -REFETCH_OVERLAP_DAYS);
   return { mode: 'recent', fetchFrom: back > startDate ? back : startDate };
+}
+
+export type PastSeasonPlan =
+  | { mode: 'saved' }
+  | { mode: 'full'; reason: 'none-saved' | 'moved' | 'incomplete' };
+
+/**
+ * Decide whether a past season (?year=YYYY) can be served from its saved row.
+ * A past season's readings never change once it is final, so a saved row for the
+ * same spot that covers the whole window is used as is, with no fetch at all.
+ */
+export function planPastSeason(
+  saved: SavedReadings | null,
+  lat: number,
+  lng: number,
+  startDate: string,
+  endDate: string
+): PastSeasonPlan {
+  if (!saved) return { mode: 'full', reason: 'none-saved' };
+  if (roundCoord(saved.builtLat) !== roundCoord(lat) || roundCoord(saved.builtLon) !== roundCoord(lng)) {
+    return { mode: 'full', reason: 'moved' };
+  }
+  if (saved.coveredFrom > startDate || saved.fetchedThrough < endDate) {
+    return { mode: 'full', reason: 'incomplete' };
+  }
+  return { mode: 'saved' };
+}
+
+/**
+ * Whether a past season's readings are final, so worth saving for good. Not until
+ * three weeks after it ended: the last days' weather is still being revised and a
+ * late satellite scene can still turn up (the same reason the current season
+ * refetches its last three weeks). Only matters in early January for last year.
+ */
+export function isPastSeasonFinal(endDate: string, today: string): boolean {
+  return today >= addDays(endDate, REFETCH_OVERLAP_DAYS);
+}
+
+/** Keep only the readings inside [startDate, endDate]. */
+export function sliceReadings(
+  saved: SavedReadings,
+  startDate: string,
+  endDate: string
+): { scenes: MultiBandRecord[]; passDates: string[]; weather: Record<string, WeatherDay> } {
+  const inside = (d: string) => d >= startDate && d <= endDate;
+  const weather: Record<string, WeatherDay> = {};
+  for (const [d, w] of Object.entries(saved.weather)) if (inside(d)) weather[d] = w;
+  return {
+    scenes: saved.scenes.filter(s => inside(s.date)),
+    passDates: saved.passDates.filter(inside),
+    weather,
+  };
 }
 
 /**
@@ -104,16 +163,21 @@ export function mergeReadings(
   return { scenes, passDates, weather };
 }
 
-/** Load the saved readings for an apiary, or null (none saved, or any error). */
+/**
+ * Load the saved readings for an apiary and season (CURRENT_SEASON or a past
+ * year), or null (none saved, or any error).
+ */
 export async function loadReadings(
   supabase: SupabaseClient,
-  apiaryId: string
+  apiaryId: string,
+  season: number
 ): Promise<SavedReadings | null> {
   try {
     const { data, error } = await supabase
       .from('nectar_readings')
       .select('built_lat, built_lon, covered_from, fetched_through, scenes, pass_dates, weather')
       .eq('apiary_id', apiaryId)
+      .eq('season', season)
       .maybeSingle();
     if (error) {
       console.warn('nectar_readings read failed:', error.message);
@@ -135,16 +199,18 @@ export async function loadReadings(
   }
 }
 
-/** Save (insert or overwrite) an apiary's readings. Returns whether it worked. */
+/** Save (insert or overwrite) an apiary's readings for a season. Returns whether it worked. */
 export async function saveReadings(
   supabase: SupabaseClient,
   userId: string,
   apiaryId: string,
+  season: number,
   row: SavedReadings
 ): Promise<boolean> {
   try {
     const { error } = await supabase.from('nectar_readings').upsert({
       apiary_id: apiaryId,
+      season,
       user_id: userId,
       built_lat: roundCoord(row.builtLat),
       built_lon: roundCoord(row.builtLon),
@@ -153,7 +219,7 @@ export async function saveReadings(
       scenes: row.scenes,
       pass_dates: row.passDates,
       weather: row.weather,
-    }, { onConflict: 'apiary_id' });
+    }, { onConflict: 'apiary_id,season' });
     if (error) {
       console.warn('nectar_readings save failed:', error.message);
       return false;

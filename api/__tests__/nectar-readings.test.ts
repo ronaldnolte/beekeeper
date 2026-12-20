@@ -1,5 +1,8 @@
 import { describe, it, expect } from '@jest/globals';
-import { planFetch, mergeReadings, REFETCH_OVERLAP_DAYS, type SavedReadings } from '../_nectar-readings';
+import {
+  planFetch, mergeReadings, planPastSeason, isPastSeasonFinal, sliceReadings,
+  REFETCH_OVERLAP_DAYS, type SavedReadings,
+} from '../_nectar-readings';
 
 const scene = (date: string, v = 0.5) => ({ date, ndvi: v, evi: v, ndwi: v });
 const wx = (t: number) => ({ tmax: t, tmin: t - 20, dew: 30 });
@@ -78,5 +81,42 @@ describe('mergeReadings', () => {
     expect(m.scenes[0].date).toBe('2025-06-01');
     expect(m.passDates[0]).toBe('2025-06-01');
     expect(m.weather['2021-01-01']).toBeUndefined();
+  });
+});
+
+describe('past seasons', () => {
+  const past = (over: Partial<SavedReadings> = {}) =>
+    saved({ coveredFrom: '2017-01-01', fetchedThrough: '2022-12-31', ...over });
+
+  it('fetches in full when the season was never saved', () => {
+    expect(planPastSeason(null, 35, -106, '2017-01-01', '2022-12-31')).toEqual({ mode: 'full', reason: 'none-saved' });
+  });
+
+  it('uses the saved season with no fetch when it covers the window at the same spot', () => {
+    expect(planPastSeason(past(), 35.0123, -106.6543, '2017-01-01', '2022-12-31')).toEqual({ mode: 'saved' });
+  });
+
+  it('fetches in full when the apiary has moved', () => {
+    expect(planPastSeason(past(), 35.1, -106.6543, '2017-01-01', '2022-12-31')).toMatchObject({ mode: 'full', reason: 'moved' });
+  });
+
+  it('fetches in full when the saved copy does not reach either end of the window', () => {
+    expect(planPastSeason(past({ coveredFrom: '2018-01-01' }), 35.0123, -106.6543, '2017-01-01', '2022-12-31'))
+      .toMatchObject({ mode: 'full', reason: 'incomplete' });
+    expect(planPastSeason(past({ fetchedThrough: '2022-12-01' }), 35.0123, -106.6543, '2017-01-01', '2022-12-31'))
+      .toMatchObject({ mode: 'full', reason: 'incomplete' });
+  });
+
+  it('is final only three weeks after the season ended', () => {
+    expect(isPastSeasonFinal('2025-12-31', '2026-01-20')).toBe(false);
+    expect(isPastSeasonFinal('2025-12-31', '2026-01-21')).toBe(true);
+    expect(isPastSeasonFinal('2022-12-31', '2026-12-20')).toBe(true);
+  });
+
+  it('serves only the readings inside the window', () => {
+    const s = sliceReadings(saved(), '2021-01-02', '2026-10-25');
+    expect(s.scenes.map(x => x.date)).toEqual(['2021-01-05', '2025-06-01', '2026-10-20']);
+    expect(s.passDates).toEqual(['2021-01-05', '2025-06-01', '2026-10-20', '2026-10-25']);
+    expect(Object.keys(s.weather)).toEqual(['2026-10-15']);
   });
 });

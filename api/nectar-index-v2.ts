@@ -2,7 +2,10 @@ import { applyCors, getAuthedUser, getBearerToken, createRateLimiter, getClientI
 import { fetchMultiBands } from './_bands-fetcher.js';
 import { runV2Pipeline, Phase, WeatherDay } from './_nectar-v2-engine.js';
 import { fetchFirstOk } from './_lib.js';
-import { loadReadings, saveReadings, planFetch, mergeReadings } from './_nectar-readings.js';
+import {
+  loadReadings, saveReadings, planFetch, mergeReadings,
+  planPastSeason, isPastSeasonFinal, sliceReadings, CURRENT_SEASON,
+} from './_nectar-readings.js';
 
 // Anonymous nectar calls are only possible during the auth grace window (see
 // _lib). Rate-limit them to blunt scripted abuse of the paid Earth Engine /
@@ -218,30 +221,59 @@ export default async function handler(req: any, res: any) {
       return [r, Date.now() - s];
     };
 
-    // SAVED READINGS (supabase/migrations/0014, api/_nectar-readings.ts). For a
-    // signed-in user on this season with an apiary named, everything older than
-    // three weeks comes from the saved copy and only the recent stretch is
-    // fetched. Past seasons and anonymous calls fetch in full, as before.
+    // SAVED READINGS (supabase/migrations/0014 + 0015, api/_nectar-readings.ts),
+    // for a signed-in user with an apiary named. Anonymous calls fetch in full.
+    //  - This season (row season 0): everything older than three weeks comes from
+    //    the saved copy and only the recent stretch is fetched.
+    //  - A past season (?year=YYYY, row season = that year): its readings never
+    //    change, so once saved it is served with no fetch at all. It is saved only
+    //    once final (three weeks after 31 December) and with a complete archive.
     const apiaryId = typeof apiaryRaw === 'string' && apiaryRaw.length > 0 && apiaryRaw.length <= 100
       ? apiaryRaw : null;
-    const useSaved = !!auth && !!apiaryId && !reviewYear;
+    const useSaved = !!auth && !!apiaryId;
+    const season = reviewYear ?? CURRENT_SEASON;
     const savedStart = Date.now();
-    const saved = useSaved ? await loadReadings(auth!.supabase, apiaryId!) : null;
+    const saved = useSaved ? await loadReadings(auth!.supabase, apiaryId!, season) : null;
     const savedReadMs = Date.now() - savedStart;
-    const plan = useSaved ? planFetch(saved, lat, lng, startDate) : null;
+    const pastPlan = useSaved && reviewYear ? planPastSeason(saved, lat, lng, startDate, endDate) : null;
+    const plan = useSaved && !reviewYear ? planFetch(saved, lat, lng, startDate) : null;
     const fetchFrom = plan?.fetchFrom ?? startDate;
+    const fromSaved = pastPlan?.mode === 'saved' && !!saved;
 
-    const [[fetched, earthEngineMs], [weather, weatherMs]] = await Promise.all([
-      timed(() => fetchMultiBands(lat, lng, fetchFrom, endDate)),
-      timed(() => fetchWeatherV2(lat, lng, fetchFrom, endDate)),
-    ]);
+    const [[fetched, earthEngineMs], [weather, weatherMs]] = fromSaved
+      ? [[{ records: [], passDates: [] }, 0], [{ days: {}, forecast_source: 'none', archive_ok: true }, 0]] as
+          [[Awaited<ReturnType<typeof fetchMultiBands>>, number], [WeatherV2Result, number]]
+      : await Promise.all([
+          timed(() => fetchMultiBands(lat, lng, fetchFrom, endDate)),
+          timed(() => fetchWeatherV2(lat, lng, fetchFrom, endDate)),
+        ]);
 
     let bands = fetched.records;
     let passDates = fetched.passDates;
     let weatherDays = weather.days;
     let savedWrite: 'saved' | 'failed' | 'skipped' = 'skipped';
     let savedWriteMs = 0;
-    if (useSaved && plan) {
+    const save = async () => {
+      const ws = Date.now();
+      const ok = await saveReadings(auth!.supabase, auth!.user.id, apiaryId!, season, {
+        builtLat: lat, builtLon: lng,
+        coveredFrom: startDate, fetchedThrough: endDate,
+        scenes: bands, passDates, weather: weatherDays,
+      });
+      savedWriteMs = Date.now() - ws;
+      savedWrite = ok ? 'saved' : 'failed';
+    };
+    if (fromSaved) {
+      const sliced = sliceReadings(saved!, startDate, endDate);
+      bands = sliced.scenes;
+      passDates = sliced.passDates;
+      weatherDays = sliced.weather;
+    } else if (pastPlan) {
+      // A full fetch of a past season. A failed weather archive or Earth Engine
+      // result would save a hole for good; skip it and let the next load try again.
+      const today = new Date().toISOString().slice(0, 10);
+      if (weather.archive_ok && bands.length > 0 && isPastSeasonFinal(endDate, today)) await save();
+    } else if (plan) {
       const merged = plan.mode === 'recent' && saved
         ? mergeReadings(saved, { scenes: bands, passDates, weather: weatherDays }, fetchFrom, startDate)
         : { scenes: bands, passDates, weather: weatherDays };
@@ -250,16 +282,7 @@ export default async function handler(req: any, res: any) {
       weatherDays = merged.weather;
       // A full fetch whose weather archive failed would save a hole; skip it and
       // let the next load try again.
-      if (plan.mode === 'recent' || weather.archive_ok) {
-        const ws = Date.now();
-        const ok = await saveReadings(auth!.supabase, auth!.user.id, apiaryId!, {
-          builtLat: lat, builtLon: lng,
-          coveredFrom: startDate, fetchedThrough: endDate,
-          scenes: bands, passDates, weather: weatherDays,
-        });
-        savedWriteMs = Date.now() - ws;
-        savedWrite = ok ? 'saved' : 'failed';
-      }
+      if (plan.mode === 'recent' || weather.archive_ok) await save();
     }
 
     if (bands.length === 0) {
@@ -347,8 +370,11 @@ export default async function handler(req: any, res: any) {
         server_total_ms: serverTotalMs,
         satellite_observations: bands.length,
         // How the readings were gathered: 'recent' (saved copy + last three
-        // weeks), 'full' (with why), or 'off' (past season / anonymous / no apiary).
-        readings: plan ? (plan.mode === 'full' ? `full:${plan.reason}` : 'recent') : 'off',
+        // weeks), 'saved' (a past season, no fetch), 'full' (with why), or 'off'
+        // (anonymous / no apiary).
+        readings: pastPlan
+          ? (pastPlan.mode === 'saved' ? 'saved' : `full:${pastPlan.reason}`)
+          : plan ? (plan.mode === 'full' ? `full:${plan.reason}` : 'recent') : 'off',
         fetched_from: fetchFrom,
         saved_read_ms: savedReadMs,
         saved_write_ms: savedWriteMs,
