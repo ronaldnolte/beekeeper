@@ -186,15 +186,15 @@ export const NectarFlowV2View: React.FC = () => {
   const [reviewYear, setReviewYear] = useState<number | null>(null);
 
   /**
-   * BASELINE LENGTH — how many prior years make up the "normal" line: 5 (the
-   * standard since 2026-09-20) or 3 (what it was before), so the two can be
-   * compared (Ron, 2026-12-20). Done here in the app, on the same daily index
+   * BASELINE LENGTH — how many prior years make up the "normal" line: 3 (the
+   * default, Ron 2026-12-20: five "starts to smooth out" real shifts) or 5 (the
+   * standard from 2026-09-20 until then), one tap apart. Done here in the app, on the same daily index
    * values: the server always sends five prior years and 3 just averages the most
    * recent three of them. The difference and season-to-date charts follow, since
    * they read the same baseline. Remembered on this device.
    */
   const [baselineYears, setBaselineYears] = useState<3 | 5>(() => {
-    try { return localStorage.getItem('nectar_baseline_years') === '3' ? 3 : 5; } catch { return 5; }
+    try { return localStorage.getItem('nectar_baseline_years') === '5' ? 5 : 3; } catch { return 3; }
   });
   const chooseBaselineYears = (n: 3 | 5) => {
     setBaselineYears(n);
@@ -877,7 +877,7 @@ export const NectarFlowV2View: React.FC = () => {
   };
 
   /**
-   * The difference chart: this year minus the five-year average, on a zero line.
+   * The difference chart: this year minus the baseline average (3 or 5 years), on a zero line.
    *
    * The main chart answers "how much forage is there". This one answers "is that
    * more or less than usual", which is the question a beekeeper is actually
@@ -1156,13 +1156,13 @@ export const NectarFlowV2View: React.FC = () => {
 
           <select
             value={baselineYears}
-            onChange={(e) => chooseBaselineYears(e.target.value === '3' ? 3 : 5)}
+            onChange={(e) => chooseBaselineYears(e.target.value === '5' ? 5 : 3)}
             className="shrink-0 rounded-lg border-2 border-[var(--color-primary)] bg-[var(--color-primary-wash)] px-2 py-0.5 text-[11px] font-black text-[var(--color-primary-ink)] outline-none"
             title="How many prior years make up the average"
             aria-label="Average over"
           >
-            <option value={5}>5-yr avg</option>
             <option value={3}>3-yr avg</option>
+            <option value={5}>5-yr avg</option>
           </select>
       </div>
 

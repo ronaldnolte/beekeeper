@@ -176,13 +176,13 @@ export default async function handler(req: any, res: any) {
   try {
     // Rolling FIVE-year comparative window: 1 January of five years ago through today.
     //
-    // Five, not three, because of the SPREAD rather than the average. Three similar
-    // seasons gave a standard deviation of 0.06 where the true spread is nearer 0.21,
-    // which made an ordinary year read as a five-sigma collapse. Three samples cannot
-    // estimate a spread, and the difference and season-to-date charts are only as
-    // honest as the normal they are measured against — a running total amplifies a
-    // thin baseline rather than averaging it away. Widened 2026-09-20; the reasoning
-    // is from the 2026-08-22 review, where this was written and never shipped.
+    // The server always sends five prior years; the app chooses how many of them the
+    // baseline averages (NectarFlowV2View, baselineYears): 3 by default, 5 on a
+    // toggle. History: widened from 3 to 5 on 2026-09-20 because three samples
+    // cannot estimate a spread (three similar seasons gave a standard deviation of
+    // 0.06 against a true spread nearer 0.21). Nothing computes a spread, though,
+    // and five smoothed real shifts away, so on 2026-12-20 Ron made 3 the default
+    // and kept 5 one tap away. Keep fetching five so the toggle still works.
     //
     // It is a rolling window on purpose: hardcoding a start year made the window, the
     // Earth Engine query and the response payload grow without bound every year.
