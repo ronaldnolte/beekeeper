@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { X, Sparkles, Mic, CloudRain, Camera } from 'lucide-react';
+import { X, Sparkles, Mic, BarChart3, History } from 'lucide-react';
 
 // Bump this string whenever there's new content worth announcing. Anyone whose
 // stored value doesn't match sees the modal once, then it's marked as read.
@@ -15,7 +15,9 @@ import { X, Sparkles, Mic, CloudRain, Camera } from 'lucide-react';
 // numbers again, so everyone sees this once more.
 // 2026-10 (1.5.36): Hands-free inspection (beta), the autumn correction to the nectar index
 // (numbers change again, so it needs explaining), and 30 photos per inspection.
-export const WHATS_NEW_VERSION = '2026-10-handsfree';
+// 2026-12 (1.5.39): the nectar "normal" line is a three-year average again by default, with a
+// 3/5 toggle. The difference and season-to-date numbers change with it, so it needs explaining.
+export const WHATS_NEW_VERSION = '2026-12-baseline';
 const SEEN_KEY = 'beek_whats_new_seen';
 
 // One-time "What's New" modal. Self-managing: on mount it checks localStorage
@@ -79,21 +81,22 @@ export const WhatsNewModal: React.FC = () => {
         {/* Body */}
         <div className="p-6 overflow-y-auto space-y-4 text-sm custom-scrollbar">
           <Feature
-            icon={<Mic size={20} />}
+            icon={<BarChart3 size={20} />}
             accent
-            eyebrow="New · Beta — try it on your next inspection"
+            eyebrow="New · Nectar"
+            title="Choose a 3- or 5-year normal"
+            body="The blue 'normal' line on the Nectar chart is now the average of the last three years instead of five, so it follows recent seasons more closely instead of smoothing them away. Your difference and season-to-date numbers change with it. Prefer five? Tap '3-yr avg' at the top of the Nectar screen and pick '5-yr avg'; the app remembers your choice."
+          />
+          <Feature
+            icon={<History size={20} />}
+            title="Past seasons open in seconds"
+            body="Looking back at an earlier season with the season picker takes the usual half a minute the first time, then a few seconds from then on: the satellite and weather readings for that season are kept, since they never change."
+          />
+          <Feature
+            icon={<Mic size={20} />}
+            eyebrow="Beta"
             title="Hands-free inspections"
-            body="Set your phone on the hive and just talk. Open a hive, go to Inspections and tap Hands-free Inspection. A quick check makes sure your microphone works, then everything you say is written down as you go: bar numbers, boxes and frames, what you see. Take photos along the way. When you tap Finish, the AI writes a short summary with notes for each bar or frame and a to-do list, and suggests the queen, brood and stores answers for you to check before saving. It's new, so tell us what works and what doesn't."
-          />
-          <Feature
-            icon={<CloudRain size={20} />}
-            title="Autumn rain no longer looks like a nectar flow"
-            body="A wet autumn can turn the landscape green again, and the Nectar index used to read that as a strong flow. Now, as the days get shorter, it counts greening only as far as there's real greenery behind it and fades toward winter. Spring and early-fall flows are unchanged, but your late-autumn numbers will be lower than before, including in past years."
-          />
-          <Feature
-            icon={<Camera size={20} />}
-            title="More photos, sturdier voice notes"
-            body="Each inspection can now hold 30 photos instead of 12. Voice notes keep the screen on while you record, retry by themselves if the connection drops, and can be retried later if they still fail, so a recording isn't lost."
+            body="Set your phone on the hive and just talk. Open a hive, go to Inspections and tap Hands-free Inspection. Everything you say is written down as you go, and when you tap Finish the AI writes a short summary and a to-do list for you to check before saving. Tell us what works and what doesn't."
           />
           {/* Testers on the packaged Android build. Hidden on web/PWA, which
               updates itself on every visit.
