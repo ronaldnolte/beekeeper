@@ -1114,7 +1114,10 @@ export const NectarFlowV2View: React.FC = () => {
 
       {/* Apiary and season bar. Always shown since the season picker became standard (Ron, 2026-10-09);
           with one apiary its name is plain text instead of a picker. */}
-      <div className="w-full bg-[var(--color-bg-raised)] border-b border-[var(--color-divider)] px-4 py-2.5 flex items-center gap-2 z-20">
+      {/* On a phone the apiary name must give way (min-w-0 + truncate) so the
+          season and 3/5-year pickers always fit; without it the row overflowed and
+          the 3/5-year picker was cut off (Ron, 2026-12-20). */}
+      <div className="w-full bg-[var(--color-bg-raised)] border-b border-[var(--color-divider)] px-3 sm:px-4 py-2.5 flex items-center gap-1.5 sm:gap-2 z-20">
           <MapPin size={14} className="text-[var(--color-primary)] flex-shrink-0" />
           {apiariesList.length > 1 ? (<>
           <select
@@ -1123,7 +1126,7 @@ export const NectarFlowV2View: React.FC = () => {
               const a = apiariesList.find((x: any) => x.id === e.target.value);
               if (a) useAppStore.setState({ selectedApiaryId: a.id, selectedApiaryName: a.name });
             }}
-            className="flex-1 bg-transparent text-[var(--color-text)] text-sm font-semibold outline-none cursor-pointer appearance-none border-none"
+            className="flex-1 min-w-0 truncate bg-transparent text-[var(--color-text)] text-sm font-semibold outline-none cursor-pointer appearance-none border-none"
             style={{ WebkitAppearance: 'none' }}
           >
             {apiariesList.map((a: any) => (
@@ -1144,7 +1147,7 @@ export const NectarFlowV2View: React.FC = () => {
           <select
             value={reviewYear ?? ''}
             onChange={(e) => setReviewYear(e.target.value ? parseInt(e.target.value, 10) : null)}
-            className="ml-2 shrink-0 rounded-lg border-2 border-[var(--color-primary)] bg-[var(--color-primary-wash)] px-2 py-0.5 text-[11px] font-black text-[var(--color-primary-ink)] outline-none"
+            className="ml-1 shrink-0 rounded-lg border-2 border-[var(--color-primary)] bg-[var(--color-primary-wash)] px-2 py-0.5 text-[11px] font-black text-[var(--color-primary-ink)] outline-none"
             title="Look back at a past season"
             aria-label="Season"
           >
