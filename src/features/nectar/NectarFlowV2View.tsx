@@ -186,6 +186,21 @@ export const NectarFlowV2View: React.FC = () => {
   const [reviewYear, setReviewYear] = useState<number | null>(null);
 
   /**
+   * NEXT SEASON — the last choice in the season picker (Ron, 2026-12-21).
+   *
+   * Shows the normal that next year will be measured against, before it starts:
+   * the 3-year and the 5-year average together, with no current-year line. The
+   * difference is that the year now ending COUNTS as a prior year, so for 2027
+   * the averages are 2024-2026 and 2022-2026.
+   *
+   * No extra request: this season's payload already holds the five years before
+   * it plus this one (2021-2026), which is everything both averages need. Until
+   * 31 December the newest year is a few days short; those last days simply
+   * average over one fewer year.
+   */
+  const [nextSeason, setNextSeason] = useState(false);
+
+  /**
    * BASELINE LENGTH — how many prior years make up the "normal" line: 3 (the
    * default, Ron 2026-12-20: five "starts to smooth out" real shifts) or 5 (the
    * standard from 2026-09-20 until then), one tap apart. Done here in the app, on the same daily index
@@ -229,12 +244,13 @@ export const NectarFlowV2View: React.FC = () => {
       // stacked under the main one, and ~65 for the number-and-buttons row above it
       // (moved off the chart 2026-10-09). The main chart yields; the panel never
       // overflows.
-      setChartHeight(Math.max(150, el.clientHeight - 570));
+      // Next season has neither secondary chart, so the main one takes their room.
+      setChartHeight(Math.max(150, el.clientHeight - (nextSeason ? 320 : 570)));
     };
     compute();
     window.addEventListener('resize', compute);
     return () => window.removeEventListener('resize', compute);
-  }, [loading, data]);
+  }, [loading, data, nextSeason]);
 
   useEffect(() => {
     if (!chartContainerRef.current) return;
@@ -530,43 +546,57 @@ export const NectarFlowV2View: React.FC = () => {
   ).sort() as number[];
 
   const currentYear = years[years.length - 1] || new Date().getFullYear();
+  const nextYear = currentYear + 1;
+  // The years an average covers: the most recent n BEFORE this one, or, for next
+  // season, the most recent n INCLUDING this one (see nextSeason).
+  const averageYears = (n: number) =>
+    years.filter(y => (nextSeason ? y <= currentYear : y < currentYear)).slice(-n);
+  const averageLabel = (ys: number[]) => ys.length > 1
+    ? `${ys[0]}-${ys[ys.length - 1]} Avg`
+    : `${ys[0] ?? years[0] ?? currentYear - 1}`;
   // The prior years the baseline averages: the most recent 3 or 5 (see baselineYears).
-  const historicalYears = years.filter(y => y < currentYear).slice(-baselineYears);
-  const baseYear = years[0] || currentYear - 1;
-  const baseYearLabel = historicalYears.length > 1
-    ? `${historicalYears[0]}-${historicalYears[historicalYears.length - 1]} Avg`
-    : `${baseYear}`;
+  // Next season draws both, so its main line is always the 3-year one.
+  const historicalYears = averageYears(nextSeason ? 3 : baselineYears);
+  const baseYearLabel = averageLabel(historicalYears);
+  const altYears = nextSeason ? averageYears(5) : [];
+  const altLabel = averageLabel(altYears);
 
-  const historyCurrent = (data.full_history || []).filter(
+  // The latest year's own readings. Next season draws no current-year line, so
+  // the charts get an empty series; the weekly-values list keeps the real one.
+  const historyLatestYear = (data.full_history || []).filter(
     (h) => parseInt(h.date.split('-')[0], 10) === currentYear
   );
+  const historyCurrent = nextSeason ? [] : historyLatestYear;
 
-  const historyBaseMap: Record<number, { sum: number; count: number }> = {};
-  for (let i = 0; i < 365; i++) {
-    historyBaseMap[i] = { sum: 0, count: 0 };
-  }
-
-  (data.full_history || []).forEach((h) => {
-    const year = parseInt(h.date.split('-')[0], 10);
-    if (historicalYears.includes(year)) {
-      const dayIdx = getDayOfYear(h.date);
-      if (h.forage_index_smoothed !== null && !isNaN(h.forage_index_smoothed)) {
-        historyBaseMap[dayIdx].sum += h.forage_index_smoothed;
-        historyBaseMap[dayIdx].count += 1;
+  // Day-of-year average over the given years (gaps in any one year just lower the count).
+  const buildAverage = (ys: number[]) => {
+    const map: Record<number, { sum: number; count: number }> = {};
+    for (let i = 0; i < 365; i++) map[i] = { sum: 0, count: 0 };
+    (data.full_history || []).forEach((h) => {
+      const year = parseInt(h.date.split('-')[0], 10);
+      if (ys.includes(year)) {
+        const dayIdx = getDayOfYear(h.date);
+        if (h.forage_index_smoothed !== null && !isNaN(h.forage_index_smoothed)) {
+          map[dayIdx].sum += h.forage_index_smoothed;
+          map[dayIdx].count += 1;
+        }
       }
-    }
-  });
+    });
+    return Array.from({ length: 365 }, (_, dayIdx) => {
+      const cell = map[dayIdx];
+      const nfiAvg = cell.count > 0 ? cell.sum / cell.count : null;
+      const date = new Date(Date.UTC(2025, 0, 1 + dayIdx));
+      const yyyy = date.getUTCFullYear();
+      const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(date.getUTCDate()).padStart(2, '0');
+      return { date: `${yyyy}-${mm}-${dd}`, forage_index_smoothed: nfiAvg };
+    }).filter(h => h.forage_index_smoothed !== null) as { date: string; forage_index_smoothed: number }[];
+  };
 
-  const historyBase = Array.from({ length: 365 }, (_, dayIdx) => {
-    const cell = historyBaseMap[dayIdx];
-    const nfiAvg = cell.count > 0 ? cell.sum / cell.count : null;
-    const date = new Date(Date.UTC(2025, 0, 1 + dayIdx));
-    const yyyy = date.getUTCFullYear();
-    const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
-    const dd = String(date.getUTCDate()).padStart(2, '0');
-    const dateStr = `${yyyy}-${mm}-${dd}`;
-    return { date: dateStr, forage_index_smoothed: nfiAvg };
-  }).filter(h => h.forage_index_smoothed !== null) as { date: string; forage_index_smoothed: number }[];
+  const historyBase = buildAverage(historicalYears);
+  // Next season only: the 5-year average, drawn alongside the 3-year one.
+  const historyAlt = altYears.length ? buildAverage(altYears) : [];
+  const ALT_COLOR = '#f59e0b';
 
   // renderChartSvg — copied verbatim from NectarFlowView (lines 460-781)
   const renderChartSvg = (width: number, height: number, isFullscreen: boolean = false) => {
@@ -589,7 +619,8 @@ export const NectarFlowV2View: React.FC = () => {
     // Y-axis Dynamic Auto-Scaling (110% of Maximum value with discrete grid-friendly steps)
     const baseVals = historyBase.map((h: any) => h.forage_index_smoothed).filter((v: any) => v !== null && !isNaN(v));
     const currVals = historyCurrent.map((h: any) => h.forage_index_smoothed).filter((v: any) => v !== null && !isNaN(v));
-    const maxHistoryVal = Math.max(...baseVals, ...currVals, 0.20);
+    const altVals = historyAlt.map((h) => h.forage_index_smoothed);
+    const maxHistoryVal = Math.max(...baseVals, ...currVals, ...altVals, 0.20);
     const targetYMax = maxHistoryVal * 1.10;
 
     let yMax = 1.0;
@@ -660,6 +691,14 @@ export const NectarFlowV2View: React.FC = () => {
       }
     }
 
+    // Next season's 5-year average (amber), built the same way.
+    let altPathPoints = '';
+    historyAlt.forEach((h, i) => {
+      const x = getXCoordForDate(h.date);
+      const y = yCoord(h.forage_index_smoothed);
+      altPathPoints += i === 0 ? `M ${x},${y}` : ` L ${x},${y}`;
+    });
+
     // Build current year segments (Phase-colored)
     const currentSegments: React.ReactNode[] = [];
     for (let i = 0; i < historyCurrent.length - 1; i++) {
@@ -712,6 +751,7 @@ export const NectarFlowV2View: React.FC = () => {
 
     // Look up entries for the hovered day
     const baseHovered = historyBase.find((h: any) => getDayOfYear(h.date) === hoveredIndex);
+    const altHovered = historyAlt.find((h) => getDayOfYear(h.date) === hoveredIndex);
     const currentHovered = historyCurrent.find((h: any) => getDayOfYear(h.date) === hoveredIndex);
 
     // Month labels layout parameters
@@ -818,6 +858,17 @@ export const NectarFlowV2View: React.FC = () => {
             />
           )}
 
+          {/* Next season's 5-year average */}
+          {altPathPoints && (
+            <path
+              d={altPathPoints}
+              fill="none"
+              stroke={ALT_COLOR}
+              strokeWidth={isFullscreen ? 2.5 : 1.5}
+              opacity="0.9"
+            />
+          )}
+
           {/* Current year segments */}
           {currentSegments}
 
@@ -852,6 +903,16 @@ export const NectarFlowV2View: React.FC = () => {
                     cy={yCoord(baseHovered.forage_index_smoothed)}
                     r={isFullscreen ? "3.5" : "2.5"}
                     fill="#2563eb"
+                    stroke="#ffffff"
+                    strokeWidth="1"
+                  />
+                )}
+                {altHovered && (
+                  <circle
+                    cx={hX}
+                    cy={yCoord(altHovered.forage_index_smoothed)}
+                    r={isFullscreen ? "3.5" : "2.5"}
+                    fill={ALT_COLOR}
                     stroke="#ffffff"
                     strokeWidth="1"
                   />
@@ -1145,19 +1206,24 @@ export const NectarFlowV2View: React.FC = () => {
           )}
 
           <select
-            value={reviewYear ?? ''}
-            onChange={(e) => setReviewYear(e.target.value ? parseInt(e.target.value, 10) : null)}
+            value={nextSeason ? 'next' : (reviewYear ?? '')}
+            onChange={(e) => {
+              const v = e.target.value;
+              setNextSeason(v === 'next');
+              setReviewYear(v && v !== 'next' ? parseInt(v, 10) : null);
+            }}
             className="ml-1 shrink-0 rounded-lg border-2 border-[var(--color-primary)] bg-[var(--color-primary-wash)] px-2 py-0.5 text-[11px] font-black text-[var(--color-primary-ink)] outline-none"
             title="Look back at a past season"
             aria-label="Season"
           >
             <option value="">This season</option>
+            <option value="next">Next season</option>
             {reviewYears.map((y) => (
               <option key={y} value={y}>{y} season</option>
             ))}
           </select>
 
-          <select
+          {!nextSeason && <select
             value={baselineYears}
             onChange={(e) => chooseBaselineYears(e.target.value === '5' ? 5 : 3)}
             className="shrink-0 rounded-lg border-2 border-[var(--color-primary)] bg-[var(--color-primary-wash)] px-2 py-0.5 text-[11px] font-black text-[var(--color-primary-ink)] outline-none"
@@ -1166,8 +1232,18 @@ export const NectarFlowV2View: React.FC = () => {
           >
             <option value={3}>3-yr avg</option>
             <option value={5}>5-yr avg</option>
-          </select>
+          </select>}
       </div>
+
+      {/* Next season: what it is, with the way home one tap away. */}
+      {nextSeason && (
+        <div className="w-full bg-[var(--color-primary-wash)] border-b border-[var(--color-divider)] px-4 py-2 flex items-center justify-between gap-3 text-xs z-20">
+          <span className="font-bold text-[var(--color-primary-ink)]">The normal {nextYear} will be compared against</span>
+          <button onClick={() => setNextSeason(false)} className="font-black text-[var(--color-primary-ink)] underline underline-offset-2 shrink-0">
+            Back to this season
+          </button>
+        </div>
+      )}
 
       {/* Looking back: say so plainly, with the way home one tap away. */}
       {reviewYear && (
@@ -1217,6 +1293,12 @@ export const NectarFlowV2View: React.FC = () => {
                       they hid the top of the line exactly where the peaks are (Ron, 2026-10-09; the
                       rebuild's FIX-LATER #2). */}
                   <div className="flex items-start justify-between gap-2 mb-2">
+                  {nextSeason ? (
+                  <div className="bg-[#0a0a16]/85 border border-[#2b2b54]/60 rounded-xl px-3 py-2 shadow-lg pointer-events-none">
+                    <div className="text-xl font-black text-white leading-none">{nextYear} season</div>
+                    <div className="mt-1 text-[10px] font-bold text-slate-400">3- and 5-year normal, no {nextYear} data yet</div>
+                  </div>
+                  ) : (
                   <div className="bg-[#0a0a16]/85 border border-[#2b2b54]/60 rounded-xl px-3 py-2 shadow-lg pointer-events-none">
                     <div className="flex items-baseline gap-2">
                       <span className="text-3xl font-black text-white leading-none">{data.nfi}</span>
@@ -1233,6 +1315,7 @@ export const NectarFlowV2View: React.FC = () => {
                       </span>
                     </div>
                   </div>
+                  )}
 
                   {/* Chart controls — one trio, equal weight, so none of them
                       hides in the plot the way the lone expand icon did. */}
@@ -1268,6 +1351,7 @@ export const NectarFlowV2View: React.FC = () => {
                   {/* Difference from normal, directly beneath and sharing the
                       x-axis. Placed inside the same panel on purpose: it is a
                       second reading of one season, not a second chart. */}
+                  {!nextSeason && (
                   <div className="mt-1 border-t border-[#222240] pt-2">
                     <div className="mb-1 flex items-baseline gap-2 pl-1">
                       <span className="text-[9px] font-black uppercase tracking-wider text-slate-400">
@@ -1279,6 +1363,7 @@ export const NectarFlowV2View: React.FC = () => {
                     </div>
                     {renderDeviationSvg(containerWidth, 96)}
                   </div>
+                  )}
 
                   {/* Season to date — the running total of the differences above.
                       The wording avoids "total": the units are index points times
@@ -1310,12 +1395,16 @@ export const NectarFlowV2View: React.FC = () => {
               {hoveredIndex !== null ? (() => {
                 const hb = historyBase.find((h: any) => getDayOfYear(h.date) === hoveredIndex);
                 const hc = historyCurrent.find((h: any) => getDayOfYear(h.date) === hoveredIndex);
+                const ha = historyAlt.find((h) => getDayOfYear(h.date) === hoveredIndex);
                 return (
                   <div className="flex items-center justify-between gap-3 text-xs flex-wrap">
                     <span className="font-extrabold text-white">{getHoveredDateLabel(hoveredIndex)}</span>
                     <div className="flex items-center gap-4">
                       <span className="text-slate-400">{baseYearLabel}: <b className="text-blue-400">{hb && hb.forage_index_smoothed != null ? `${(hb.forage_index_smoothed * 100).toFixed(0)}%` : 'N/A'}</b></span>
-                      <span className="text-slate-400">{currentYear}: <b style={{ color: getPhaseColor(hc?.phase ?? '') }}>{hc && hc.forage_index_smoothed != null ? `${(hc.forage_index_smoothed * 100).toFixed(0)}%` : 'N/A'}</b></span>
+                      {nextSeason && (
+                        <span className="text-slate-400">{altLabel}: <b style={{ color: ALT_COLOR }}>{ha ? `${(ha.forage_index_smoothed * 100).toFixed(0)}%` : 'N/A'}</b></span>
+                      )}
+                      {!nextSeason && <span className="text-slate-400">{currentYear}: <b style={{ color: getPhaseColor(hc?.phase ?? '') }}>{hc && hc.forage_index_smoothed != null ? `${(hc.forage_index_smoothed * 100).toFixed(0)}%` : 'N/A'}</b></span>}
                       {hc && (
                         <span className={`font-extrabold px-2 py-0.5 rounded-full text-[10px] ${getPhaseColors(hc.phase).bg} ${getPhaseColors(hc.phase).text}`}>
                           {getPhaseColors(hc.phase).emoji} {getPhaseColors(hc.phase).label}
@@ -1329,13 +1418,15 @@ export const NectarFlowV2View: React.FC = () => {
                   <div className="flex items-center gap-4">
                     <span className="text-[9px] font-mono text-slate-600" title="Build timestamp">⏱ {__BUILD_TIME__}</span>
                     <span className="flex items-center gap-1.5"><span className="w-3 h-[2px] rounded bg-blue-500 inline-block" />{baseYearLabel}</span>
-                    <span className="flex items-center gap-1.5"><span className="w-3 h-[2px] rounded bg-[#2ECC71] inline-block" />{currentYear}{reviewYear ? '' : ' (current)'}</span>
+                    {nextSeason
+                      ? <span className="flex items-center gap-1.5"><span className="w-3 h-[2px] rounded inline-block" style={{ background: ALT_COLOR }} />{altLabel}</span>
+                      : <span className="flex items-center gap-1.5"><span className="w-3 h-[2px] rounded bg-[#2ECC71] inline-block" />{currentYear}{reviewYear ? '' : ' (current)'}</span>}
                   </div>
                   {/* The satellite's schedule. Overflights are orbital and
                       happen regardless of weather; whether one yields a usable
                       image does not, which the note says outright so nobody
                       waits on a date expecting guaranteed fresh data. */}
-                  {data.satellite?.last_image && !reviewYear ? (
+                  {data.satellite?.last_image && !reviewYear && !nextSeason ? (
                     <span
                       className="flex items-center gap-1.5 text-slate-500"
                       title="Passes are orbital and happen on schedule. Whether one produces usable data depends on cloud cover over your yard."
@@ -1357,7 +1448,7 @@ export const NectarFlowV2View: React.FC = () => {
             </div>
 
             {/* What's blooming near this apiary — its own calculation, never holds up Nectar. */}
-            {selectedApiaryId && !reviewYear && <WhatsBlooming apiaryId={selectedApiaryId} />}
+            {selectedApiaryId && !reviewYear && !nextSeason && <WhatsBlooming apiaryId={selectedApiaryId} />}
 
           </div>
         )}
@@ -1452,7 +1543,7 @@ export const NectarFlowV2View: React.FC = () => {
               </button>
               {expandTrends && (
                 <div className="mt-1 bg-[var(--color-bg-raised)] border border-[var(--color-divider)] rounded-xl p-3 space-y-1.5 text-xs text-[var(--color-text)] animate-[rise-in_var(--dur-base)_var(--ease-soft)]">
-                  {historyCurrent.filter((_: any, idx: number) => idx % 7 === 0 || idx === historyCurrent.length - 1).map((h: any, i: number) => (
+                  {historyLatestYear.filter((_: any, idx: number) => idx % 7 === 0 || idx === historyLatestYear.length - 1).map((h: any, i: number) => (
                     <div key={i} className="flex justify-between border-b border-[var(--color-divider)] pb-1.5">
                       <span>{new Date(h.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span>
                       <span className="font-bold text-[var(--color-text)]">
@@ -1562,6 +1653,10 @@ export const NectarFlowV2View: React.FC = () => {
                 // the season-to-date answers "how has the year gone".
                 const TABS = 27; // tab row + divider + margins
                 const avail = Math.max(150, enlargedBox.h - PAD - TABS);
+                // Next season has no difference or season-to-date: the main chart takes it all.
+                if (nextSeason) {
+                  return <div className="flex flex-col">{renderChartSvg(w, avail + TABS, true)}</div>;
+                }
                 const mainH = Math.round(avail * 0.55);
                 const secondaryH = avail - mainH;
                 const showSeason = hasSeason && secondaryChart === 'season';
@@ -1609,11 +1704,17 @@ export const NectarFlowV2View: React.FC = () => {
                 <span className="flex items-center gap-1.5">
                   <span className="w-3 h-[2px] rounded bg-blue-500 inline-block" />{baseYearLabel}
                 </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="w-3 h-[2px] rounded bg-[#2ECC71] inline-block" />{currentYear}
-                </span>
+                {nextSeason ? (
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-3 h-[2px] rounded inline-block" style={{ background: ALT_COLOR }} />{altLabel}
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-3 h-[2px] rounded bg-[#2ECC71] inline-block" />{currentYear}
+                  </span>
+                )}
               </div>
-              {data.satellite?.last_image && (
+              {data.satellite?.last_image && !nextSeason && (
                 <span className="flex items-center gap-1.5">
                   <Satellite size={11} className="shrink-0" />
                   Satellite: last image <b className="text-slate-300">{formatSceneDate(data.satellite.last_image)}</b>
@@ -1645,9 +1746,9 @@ export const NectarFlowV2View: React.FC = () => {
                       </span>
                     </div>
                     <div className="flex justify-between items-center bg-[#1b1b36]/40 px-2 py-1 rounded border border-[#2b2b54]/40">
-                      <span className="text-slate-400 text-[9px] font-bold">{currentYear} NFI:</span>
-                      <span className="font-black text-[var(--color-primary)] text-[10px]">
-                        {historyCurrent.find((h: any) => getDayOfYear(h.date) === hoveredIndex)?.forage_index_smoothed !== undefined &&
+                      <span className="text-slate-400 text-[9px] font-bold">{nextSeason ? altLabel : currentYear} NFI:</span>
+                      <span className="font-black text-[var(--color-primary)] text-[10px]" style={nextSeason ? { color: ALT_COLOR } : undefined}>
+                        {nextSeason ? (() => { const a = historyAlt.find((h) => getDayOfYear(h.date) === hoveredIndex); return a ? `${(a.forage_index_smoothed * 100).toFixed(0)}%` : 'N/A'; })() : historyCurrent.find((h: any) => getDayOfYear(h.date) === hoveredIndex)?.forage_index_smoothed !== undefined &&
                         historyCurrent.find((h: any) => getDayOfYear(h.date) === hoveredIndex)?.forage_index_smoothed !== null
                           ? `${(historyCurrent.find((h: any) => getDayOfYear(h.date) === hoveredIndex)!.forage_index_smoothed * 100).toFixed(0)}%`
                           : 'N/A'}
